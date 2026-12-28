@@ -1,6 +1,6 @@
 /* Читалка: «вебтун» (вертикальная лента), «постранично» (картинки) и текстовый режим (ранобе). */
 
-import { get, post, getConstants, imageServer, pageUrl, openExternal, toggleFullscreen, getBookmark, setBookmark, READING_FOLDER_ID } from '../api.js';
+import { get, post, getConstants, imageServer, pageUrl, openExternal, toggleFullscreen, getBookmark, setBookmark, READING_FOLDER_ID, downloadManifest, downloadRead, downloadFile } from '../api.js';
 import { bindActions, esc, icon, errorMessage, loading, toast } from '../ui.js';
 import { history, settings, updateReader, user, siteById, site as siteState } from '../store.js';
 import { chapterLabel, primaryBranch, siteUrl } from './title.js';
@@ -8,6 +8,7 @@ import { readHrefFor } from '../components.js';
 
 const chaptersCache = new Map();
 const RTL_TYPES = new Set([1, 4]); // Манга, OEL-манга
+const primaryBranchId = (c) => c.branches?.[0]?.id;
 
 /** Переход между главами внутри читалки не засоряет историю навигации. */
 const go = (href) => location.replace(href);
@@ -32,8 +33,23 @@ export async function mount(root, params, query) {
  */
 function contentToHtml(content) {
   let html = '';
-  if (typeof content === 'string') html = content;
-  else if (content && typeof content === 'object' && Array.isArray(content.content)) html = docToHtml(content);
+  let doc = null;
+  if (typeof content === 'string') {
+    // Совместимость: раньше JSON-документ мог быть сохранён строкой
+    const trimmed = content.trim();
+    if (trimmed.startsWith('{') && trimmed.includes('"type"')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object' && Array.isArray(parsed.content)) doc = parsed;
+      } catch {
+        /* это обычный HTML, начинающийся с "{" */
+      }
+    }
+    html = doc ? '' : content;
+  } else if (content && typeof content === 'object' && Array.isArray(content.content)) {
+    doc = content;
+  }
+  if (doc) html = docToHtml(doc);
   return sanitizeHtml(html);
 }
 
@@ -153,20 +169,23 @@ class Reader {
     document.body.classList.add('reading');
     this.renderShell();
     try {
-      const [constants, chapters, manga] = await Promise.all([
+      const [constants, chapters, manga, manifest] = await Promise.all([
         getConstants(this.site).catch(() => null),
         this.loadChapters(),
         get(`/manga/${encodeURIComponent(this.ref.slugUrl)}`, { fields: ['rate', 'rate_avg'] }, this.site)
           .then((r) => r.data)
           .catch(() => null),
+        downloadManifest(this.ref.slugUrl).catch(() => null),
       ]);
       if (!this.alive) return;
       this.constants = constants;
-      this.manga = manga;
+      this.manga = manga || (manifest?.title ? { ...manifest.title } : null);
       this.chapters = chapters;
+      // Какие главы есть на диске (для офлайн-переходов и пометки в списке)
+      this.downloadedIds = new Set(Object.keys(manifest?.chapters || {}));
       this.dir = this.s.direction === 'auto' ? (RTL_TYPES.has(manga?.type?.id) ? 'rtl' : 'ltr') : this.s.direction;
       this.index = chapters.findIndex((c) => String(c.volume) === this.ref.volume && String(c.number) === this.ref.number);
-      document.title = `${manga?.rus_name || manga?.name || ''} — ${this.siteInfo.name}`;
+      document.title = `${this.manga?.rus_name || this.manga?.name || ''} — ${this.siteInfo.name}`;
       this.renderChrome();
       await this.loadChapter();
     } catch (e) {
@@ -177,8 +196,18 @@ class Reader {
   async loadChapters() {
     const key = this.ref.slugUrl;
     if (!chaptersCache.has(key)) {
-      const r = await get(`/manga/${encodeURIComponent(key)}/chapters`, null, this.site);
-      const list = (Array.isArray(r.data) ? r.data : []).slice().sort((a, b) => (a.index || 0) - (b.index || 0));
+      let list;
+      try {
+        const r = await get(`/manga/${encodeURIComponent(key)}/chapters`, null, this.site);
+        list = Array.isArray(r.data) ? r.data : [];
+      } catch (e) {
+        // Без сети берём список глав из скачанной копии
+        const manifest = await downloadManifest(key).catch(() => null);
+        list = Array.isArray(manifest?.chaptersList) ? manifest.chaptersList : null;
+        if (!list) throw e;
+        this.offline = true;
+      }
+      list = list.slice().sort((a, b) => (a.index || 0) - (b.index || 0));
       chaptersCache.set(key, list);
       if (chaptersCache.size > 12) chaptersCache.delete(chaptersCache.keys().next().value);
     }
@@ -203,7 +232,14 @@ class Reader {
       i += dir;
       if (i < 0 || i >= this.chapters.length) return null;
       const c = this.chapters[i];
-      if (c.branches?.length) return { c, i, branchId: this.neighborBranch(c) };
+      if (!c.branches?.length) continue;
+      const branchId = this.neighborBranch(c);
+      // Офлайн: листаем только скачанные главы
+      if (this.offline) {
+        const b = c.branches.find((x) => String(x.branch_id) === String(branchId)) || c.branches[0];
+        if (!this.downloadedIds?.has(String(b.id))) continue;
+      }
+      return { c, i, branchId };
     }
   }
 
@@ -219,26 +255,47 @@ class Reader {
     body.innerHTML = loading(`Загружаем ${chapterLabel(c)}…`);
     this.pages = [];
     this.isText = false;
+    this.isLocal = false;
     this.viewedSent = false;
     try {
-      const q = { volume: c.volume, number: c.number };
-      if (this.ref.branchId != null) q.branch_id = this.ref.branchId;
-      const res = await get(`/manga/${encodeURIComponent(this.ref.slugUrl)}/chapter`, q, this.site);
+      // Скачанная глава? Читаем с диска, без сети.
+      const local = await this.readLocal(c);
       if (!this.alive) return;
-      this.chapter = res.data || { ...c };
-      this.pages = Array.isArray(res.data?.pages) ? res.data.pages : [];
-      // Текстовая глава (ранобе): страниц нет, но есть текст в content (HTML или JSON-документ)
-      const content = res.data?.content;
-      const hasContent = typeof content === 'string' ? content.trim().length > 0 : !!(content && typeof content === 'object');
-      if (!this.pages.length && hasContent) {
-        this.isText = true;
-        this.textHtml = contentToHtml(content);
+      if (local) {
+        this.chapter = { ...(local.meta || {}), id: local.meta?.id ?? primaryBranchId(c) };
+        this.isLocal = true;
+        if (Array.isArray(local.pages) && local.pages.length) {
+          this.pages = local.pages.map((p) => ({ local: p.file, width: p.width, height: p.height }));
+        } else {
+          // Текст: строка HTML или JSON-документ (как отдаёт API)
+          const content = local.content;
+          const hasText = typeof content === 'string' ? content.trim().length > 0 : !!(content && typeof content === 'object');
+          if (hasText) {
+            this.isText = true;
+            this.textHtml = contentToHtml(content);
+          }
+        }
+      } else {
+        const q = { volume: c.volume, number: c.number };
+        if (this.ref.branchId != null) q.branch_id = this.ref.branchId;
+        const res = await get(`/manga/${encodeURIComponent(this.ref.slugUrl)}/chapter`, q, this.site);
+        if (!this.alive) return;
+        this.chapter = res.data || { ...c };
+        this.pages = Array.isArray(res.data?.pages) ? res.data.pages : [];
+        // Текстовая глава (ранобе): страниц нет, но есть текст в content (HTML или JSON-документ)
+        const content = res.data?.content;
+        const hasContent = typeof content === 'string' ? content.trim().length > 0 : !!(content && typeof content === 'object');
+        if (!this.pages.length && hasContent) {
+          this.isText = true;
+          this.textHtml = contentToHtml(content);
+        }
       }
       if (!this.pages.length && !this.isText) {
+        const bundle = !this.isLocal && this.chapter?.bundle;
         body.innerHTML = `<div class="reader__notice">
           ${icon('lock', 'icon--lg')}
           <h3>В этой главе нет доступного содержимого</h3>
-          <p class="muted">${res.data?.bundle ? 'Глава входит в платный набор и открывается ключом на сайте.' : 'Возможно, глава ещё не загружена или доступна только после входа.'}</p>
+          <p class="muted">${bundle ? 'Глава входит в платный набор и открывается ключом на сайте.' : 'Возможно, глава ещё не загружена или доступна только после входа.'}</p>
           <div style="display:flex;gap:10px">
             ${user.data ? '' : `<button class="btn btn--primary" data-action="login">${icon('login', 'icon--sm')} Войти</button>`}
             <button class="btn" data-action="open-site">${icon('external', 'icon--sm')} Открыть на сайте</button>
@@ -249,19 +306,52 @@ class Reader {
       }
       const h = history.get(this.ref.slugUrl);
       this.resume = h && String(h.chapterId) === String(this.chapter.id) ? h : null;
-      if (this.isText) {
-        // Счётчик «страниц» — абзацы; уточнится после отрисовки
-        this.page = this.resume?.page || 1;
-      } else {
-        this.page = this.resume?.page ? Math.min(this.resume.page, this.pages.length) : 1;
-      }
+      this.page = this.isText ? this.resume?.page || 1 : this.resume?.page ? Math.min(this.resume.page, this.pages.length) : 1;
       this.renderBody();
       this.renderChrome();
       // Позиция чтения — в закладку на сайте (если тайтл уже там)
       this.syncBookmark(false);
     } catch (e) {
-      if (this.alive) this.showError(e);
+      if (!this.alive) return;
+      if (this.offline) {
+        body.innerHTML = `<div class="reader__notice">
+          ${icon('download', 'icon--lg')}
+          <h3>Эта глава не скачана</h3>
+          <p class="muted">Сейчас нет подключения к серверу, а этой главы нет на диске. Без интернета доступны только скачанные главы — они отмечены значком в списке.</p>
+          <div style="display:flex;gap:10px">
+            <button class="btn btn--primary" data-action="back">${icon('arrowLeft', 'icon--sm')} К списку глав</button>
+          </div>
+        </div>`;
+        this.renderChrome();
+        return;
+      }
+      this.showError(e);
     }
+  }
+  async readLocal(c) {
+    if (!this.downloadedIds?.size || !c?.branches?.length) return null;
+    const same = this.ref.branchId != null ? c.branches.find((b) => String(b.branch_id) === String(this.ref.branchId)) : null;
+    const branch = same || c.branches[0];
+    if (!this.downloadedIds.has(String(branch.id))) return null;
+    const local = await downloadRead(this.ref.slugUrl, branch.id).catch(() => null);
+    const hasPages = Array.isArray(local?.pages) && local.pages.length > 0;
+    const hasText = local?.content != null && (typeof local.content === 'string' ? local.content.trim().length > 0 : typeof local.content === 'object');
+    return local && (hasPages || hasText) ? local : null;
+  }
+
+  /** objectURL локальной страницы (с кэшем на время чтения главы). */
+  async localUrl(i) {
+    const p = this.pages[i];
+    if (!p?.local) return '';
+    if (!this.blobUrls) this.blobUrls = new Map();
+    if (this.blobUrls.has(p.local)) return this.blobUrls.get(p.local);
+    const buf = await downloadFile(this.ref.slugUrl, p.local, this.chapter.id);
+    if (!buf || !buf.byteLength) throw new Error('Файл страницы не найден');
+    const ext = (p.local.split('.').pop() || 'jpg').toLowerCase();
+    const mime = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : ext === 'gif' ? 'image/gif' : ext === 'avif' ? 'image/avif' : 'image/jpeg';
+    const url = URL.createObjectURL(new Blob([buf], { type: mime }));
+    this.blobUrls.set(p.local, url);
+    return url;
   }
 
   serverFor(page, attempt = 0) {
@@ -299,7 +389,7 @@ class Reader {
   renderChrome() {
     const c = this.chapters[this.index];
     const title = this.root.querySelector('#rtitle');
-    title.innerHTML = `${esc(this.manga?.rus_name || this.manga?.name || '')}<small>${c ? esc(chapterLabel(c)) : ''}</small>`;
+    title.innerHTML = `${esc(this.manga?.rus_name || this.manga?.name || '')}<small>${c ? esc(chapterLabel(c)) : ''}</small>${this.isLocal ? `<span class="reader__offline" title="Глава прочитана с диска — интернет не нужен">${icon('download', 'icon--sm')} офлайн</span>` : ''}`;
     const sel = this.root.querySelector('#rselect');
     if (!sel.dataset.filled && this.chapters.length) {
       const groups = new Map();
@@ -521,6 +611,14 @@ class Reader {
         el.style.aspectRatio = '';
         el.querySelector('.page__ph')?.remove();
       };
+      if (this.pages[i].local) {
+        this.localUrl(i)
+          .then((u) => {
+            img.src = u;
+          })
+          .catch(() => img.onerror());
+        return;
+      }
       img.src = pageUrl(this.pages[i], this.serverFor(this.pages[i], attempt), this.site);
     };
     this.loadPageEl = load;
@@ -586,6 +684,14 @@ class Reader {
     const attempt = Number(this.img.dataset.attempt || 0);
     this.img.classList.remove('is-loaded');
     this.img.style.opacity = '';
+    if (p?.local) {
+      this.localUrl(n - 1)
+        .then((u) => {
+          this.img.src = u;
+        })
+        .catch(() => this.img.onerror());
+      return;
+    }
     this.img.src = pageUrl(p, this.serverFor(p, attempt), this.site);
   }
 
@@ -599,8 +705,12 @@ class Reader {
       for (const k of [1, 2, 3, -1]) {
         const j = n - 1 + k;
         if (j >= 0 && j < total) {
-          const im = new Image();
-          im.src = pageUrl(this.pages[j], this.serverFor(this.pages[j]), this.site);
+          if (this.pages[j].local) {
+            this.localUrl(j).catch(() => {});
+          } else {
+            const im = new Image();
+            im.src = pageUrl(this.pages[j], this.serverFor(this.pages[j]), this.site);
+          }
         }
       }
     }
@@ -922,6 +1032,10 @@ class Reader {
     clearTimeout(this.hideTimer);
     clearTimeout(this.saveTimer);
     if (this._raf) cancelAnimationFrame(this._raf);
+    if (this.blobUrls) {
+      for (const u of this.blobUrls.values()) URL.revokeObjectURL(u);
+      this.blobUrls = null;
+    }
     this.cleanupBody();
     this.cleanupGlobal?.();
     this.cleanupHover?.();

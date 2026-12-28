@@ -2,9 +2,10 @@
 
 import { get, getFolderItems, READING_FOLDER_ID, getNotifications } from '../api.js';
 import { row, bookmarkCard, card } from '../components.js';
-import { errorBox, emptyBox, lazyImages, skeletonGrid, icon, esc } from '../ui.js';
+import { errorBox, emptyBox, lazyImages, skeletonGrid, icon, esc, bindActions } from '../ui.js';
 import { history, user, site as siteState, siteById } from '../store.js';
 import { notifHref } from './notifications.js';
+import { dl } from '../downloads.js';
 
 const ROWS = [
   { key: 'popular', title: 'Популярное', icon: 'trending', query: { sort_by: 'rating_score', sort_type: 'desc' } },
@@ -26,6 +27,14 @@ function notifChapterLabelShort(ch) {
   const num = String(ch.number ?? '');
   const base = `Глава ${num}`;
   return ch.name ? `${base} — ${ch.name}` : base;
+}
+
+function plural(n, one, few, many) {
+  const m10 = n % 10;
+  const m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return one;
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
+  return many;
 }
 
 function continueRow() {
@@ -66,7 +75,13 @@ export async function mount(root) {
 
   const html = [];
   const cont = continueRow();
+  const failed = results.filter((r) => r.status === 'rejected').length;
+  const offline = failed > 0 && failed === results.length && !reading && !notifs;
   if (cont) html.push(cont);
+  if (offline) {
+    const n = dl.totalCount();
+    html.push(`<div class="catalog__notice">${icon('download')}<div><b>Нет подключения к серверу.</b> ${n ? `Без интернета доступно скачанное: ${n} ${plural(n, 'глава', 'главы', 'глав')} — откройте их из «Продолжить чтение» выше или на странице` : 'Скачанные главы будут доступны здесь, когда появится сеть.'} <a href="#/downloads" style="color:var(--accent-text)">Скачанные</a>.</div><button class="btn btn--sm" data-action="retry" style="margin-left:auto">${icon('refresh', 'icon--sm')} Повторить</button></div>`);
+  }
   if (reading && reading.length) {
     html.push(row('reading', 'Читаю', reading, { icon: 'bookmark', cardFn: bookmarkCard, more: '#/bookmarks' }));
   }
@@ -94,6 +109,7 @@ export async function mount(root) {
   }
   results.forEach((res, i) => {
     const r = ROWS[i];
+    if (offline) return;
     if (res.status === 'fulfilled') {
       const items = (res.value.data || []).slice(0, 20);
       if (items.length) {
@@ -105,4 +121,6 @@ export async function mount(root) {
   });
   holder.innerHTML = html.join('') || emptyBox('book', 'Пока пусто', 'Не удалось получить данные с сервера.');
   lazyImages(holder);
+  const unbind = bindActions(root, { retry: () => mount(root) });
+  return () => unbind();
 }

@@ -3,6 +3,7 @@
 import { card, readHrefFor } from '../components.js';
 import { bindActions, emptyBox, esc, icon, lazyImages, toast } from '../ui.js';
 import { favorites, history, user } from '../store.js';
+import { dl } from '../downloads.js';
 
 export async function mount(root, params, query) {
   const tab = query.tab === 'favorites' ? 'favorites' : 'history';
@@ -16,6 +17,7 @@ export async function mount(root, params, query) {
       <button class="tab ${tab === 'history' ? 'is-active' : ''}" data-action="tab" data-tab="history">${icon('clock', 'icon--sm')} История <small>${history.all().length}</small></button>
       <button class="tab ${tab === 'favorites' ? 'is-active' : ''}" data-action="tab" data-tab="favorites">${icon('heart', 'icon--sm')} Избранное <small>${favorites.all().length}</small></button>
       ${user.data ? `<a class="tab" href="#/bookmarks">${icon('bookmark', 'icon--sm')} Закладки сайта</a>` : ''}
+      <a class="tab" href="#/downloads" data-tab="downloads">${icon('download', 'icon--sm')} Скачанные <small id="dl-count">${dl.totalCount()}</small></a>
     </div>
     <div id="lib-body"></div>
     ${user.data ? '' : `<div class="signin-banner">${icon('login')}<div class="signin-banner__text"><b>Войдите в аккаунт MangaLib</b><span>Отметки о прочитании будут синхронизироваться с сайтом, а каталог — без ограничений для гостей.</span></div><button class="btn btn--primary" data-action="login">${icon('login', 'icon--sm')} Войти</button></div>`}

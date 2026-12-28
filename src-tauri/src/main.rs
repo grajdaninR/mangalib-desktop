@@ -8,6 +8,8 @@
 //!  * хранение и автоматическое обновление токена;
 //!  * открытие внешних ссылок в браузере по умолчанию.
 
+mod downloads;
+
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -23,10 +25,19 @@ use tauri::{
 };
 use tokio::sync::{mpsc, Mutex};
 
-const API_BASE: &str = "https://api.cdnlibs.org/api";
+use downloads::{
+    download_active, download_cancel, download_file, download_list, download_manifest, download_read,
+    download_remove, download_start, DownloadState,
+};
+
+/// Базовый адрес API. Можно переопределить на этапе сборки: `ML_API_BASE=... cargo build` (для тестов).
+pub(crate) const API_BASE: &str = match option_env!("ML_API_BASE") {
+    Some(v) => v,
+    None => "https://api.cdnlibs.org/api",
+};
 const SITE_ID: &str = "1";
-const ORIGIN: &str = "https://mangalib.me";
-const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+pub(crate) const ORIGIN: &str = "https://mangalib.me";
+pub(crate) const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 const OAUTH_AUTHORIZE: &str = "https://auth.lib.social/auth/oauth/authorize";
 const OAUTH_CLIENT_ID: &str = "1";
@@ -99,7 +110,7 @@ enum OAuthErr {
     Transient(String),
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -167,7 +178,7 @@ fn value_to_string(v: &Value) -> String {
 }
 
 /// Собирает URL API: `query` — объект, массивы разворачиваются в `key[]=v`.
-fn build_url(path: &str, query: Option<&Value>) -> Result<Url, String> {
+pub(crate) fn build_url(path: &str, query: Option<&Value>) -> Result<Url, String> {
     let mut url = Url::parse(&format!("{API_BASE}{path}")).map_err(|e| e.to_string())?;
     if let Some(Value::Object(map)) = query {
         let mut pairs = url.query_pairs_mut();
@@ -276,6 +287,11 @@ fn route_from_arg(arg: &str) -> Option<String> {
 impl AppState {
     async fn token(&self) -> Option<Tokens> {
         self.tokens.lock().await.clone()
+    }
+
+    /// Текущий access-токен для фоновых загрузок (без обновления).
+    pub(crate) async fn access_token(&self) -> Option<String> {
+        self.token().await.map(|t| t.access_token)
     }
 
     async fn save_tokens(&self, tokens: Option<Tokens>) {
@@ -440,7 +456,18 @@ impl AppState {
             req
         };
 
-        let resp = req.send().await.map_err(|e| format!("Ошибка сети: {e}"))?;
+        let resp = match req.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                let msg = if e.is_connect() || e.is_timeout() || e.is_request() {
+                    "Нет подключения к серверу. Проверьте интернет и повторите попытку.".to_string()
+                } else {
+                    format!("Ошибка сети: {e}")
+                };
+                log_line(&self.log_path, &format!("{upper} {url_str} -> network error: {e}"));
+                return Err(msg);
+            }
+        };
         let status = resp.status();
         let text = resp.text().await.map_err(|e| e.to_string())?;
         if !status.is_success() {
@@ -457,7 +484,11 @@ impl AppState {
         obj.insert("ok".into(), json!(ok));
         obj.insert("status".into(), json!(status.as_u16()));
         if !ok && !obj.contains_key("error") {
-            let msg = extract_error(&Value::Object(obj.clone()), &format!("HTTP {}", status.as_u16()));
+            let msg = if status.as_u16() == 429 {
+                "Слишком много запросов к серверу — подождите около минуты и повторите".to_string()
+            } else {
+                extract_error(&Value::Object(obj.clone()), &format!("HTTP {}", status.as_u16()))
+            };
             obj.insert("error".into(), json!(msg));
         }
         Ok(Value::Object(obj.clone()))
@@ -682,7 +713,15 @@ fn main() {
             auth_login,
             auth_logout,
             open_external,
-            launch_route
+            launch_route,
+            download_start,
+            download_cancel,
+            download_active,
+            download_list,
+            download_manifest,
+            download_read,
+            download_file,
+            download_remove
         ])
         .setup(move |app| {
             let config_dir = app.path().app_config_dir()?;
@@ -697,6 +736,9 @@ fn main() {
                 tokens_path,
                 log_path,
             });
+            let downloads_dir = app.path().app_local_data_dir()?.join("downloads");
+            let _ = fs::create_dir_all(&downloads_dir);
+            app.manage(DownloadState::new(downloads_dir, http.clone()));
             log_line(&config_dir.join("app.log"), "app started");
             Ok(())
         })

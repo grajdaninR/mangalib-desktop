@@ -206,6 +206,33 @@ export function notifyNotificationsChanged() {
 }
 
 // ---------------------------------------------------------------------------
+// Скачивание глав для офлайн-чтения (Rust-слой)
+// ---------------------------------------------------------------------------
+
+const invokeRaw = isDesktop ? T.core.invoke.bind(T.core) : null;
+
+/** Запускает скачивание глав. chapters: [{id, volume, number, branch_id, name, index, team}] */
+export const downloadStart = (p) => invokeRaw('download_start', p);
+export const downloadCancel = (slug) => invokeRaw('download_cancel', { slug });
+export const downloadActive = () => invokeRaw('download_active');
+export const downloadList = () => invokeRaw('download_list');
+export const downloadManifest = (slug) => invokeRaw('download_manifest', { slug });
+export const downloadRead = (slug, chapterId) => invokeRaw('download_read', { slug, chapterId });
+/** Байты файла (страницы/обложки); пустой ArrayBuffer = файла нет. */
+export const downloadFile = (slug, file, chapterId = null) => invokeRaw('download_file', { slug, chapterId, file });
+export const downloadRemove = (slug, chapterIds = null) => invokeRaw('download_remove', { slug, chapterIds });
+export const onDownloadEvent = (name, handler) =>
+  T && T.event ? T.event.listen(name, (ev) => handler(ev.payload)) : Promise.resolve(() => {});
+
+export function formatBytes(n) {
+  const v = Number(n) || 0;
+  if (v < 1024) return `${v} Б`;
+  if (v < 1024 * 1024) return `${(v / 1024).toFixed(0)} КБ`;
+  if (v < 1024 * 1024 * 1024) return `${(v / 1024 / 1024).toFixed(1)} МБ`;
+  return `${(v / 1024 / 1024 / 1024).toFixed(2)} ГБ`;
+}
+
+// ---------------------------------------------------------------------------
 // Константы (жанры, типы, серверы картинок и т.д.)
 // ---------------------------------------------------------------------------
 

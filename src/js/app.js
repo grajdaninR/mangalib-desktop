@@ -11,7 +11,9 @@ import * as reader from './views/reader.js';
 import * as library from './views/library.js';
 import * as bookmarks from './views/bookmarks.js';
 import * as notifications from './views/notifications.js';
+import * as downloadsView from './views/downloads.js';
 import { notifRowHtml } from './views/notifications.js';
+import { initDownloads } from './downloads.js';
 
 const view = document.getElementById('view');
 const topbar = document.getElementById('topbar');
@@ -21,6 +23,7 @@ const ROUTES = [
   { re: /^\/catalog\/?$/, view: catalog },
   { re: /^\/bookmarks\/?$/, view: bookmarks },
   { re: /^\/notifications\/?$/, view: notifications },
+  { re: /^\/downloads\/?$/, view: downloadsView },
   { re: /^\/manga\/([^/]+)\/?$/, view: title },
   { re: /^\/read\/([^/]+)\/([^/]+)\/([^/]+)\/([^/]+)\/?$/, view: reader },
   { re: /^\/library\/?$/, view: library },
@@ -432,6 +435,7 @@ async function boot() {
   renderTopbar();
   installGlobalActions(topbar);
   installGlobalActions(view);
+  initDownloads();
   if (!isDesktop) {
     const warn = document.createElement('div');
     warn.className = 'signin-banner';
