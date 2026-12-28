@@ -10,6 +10,10 @@ on:
         description: 'Тег релиза, к которому прикрепить сборку (например v1.0.0)'
         required: true
         default: 'v1.0.0'
+      runner:
+        description: 'Метка сборочного сервера macOS'
+        required: false
+        default: 'macos-latest'
   push:
     tags:
       - 'v*'
@@ -24,7 +28,7 @@ concurrency:
 jobs:
   build-macos:
     name: Build universal DMG
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
