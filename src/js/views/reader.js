@@ -5,6 +5,7 @@ import { bindActions, esc, icon, errorMessage, loading, toast } from '../ui.js';
 import { history, settings, updateReader, user, siteById, site as siteState } from '../store.js';
 import { chapterLabel, primaryBranch, siteUrl } from './title.js';
 import { readHrefFor } from '../components.js';
+import { dl, startDownload } from '../downloads.js';
 
 const chaptersCache = new Map();
 const RTL_TYPES = new Set([1, 4]); // Манга, OEL-манга
@@ -179,7 +180,7 @@ class Reader {
       ]);
       if (!this.alive) return;
       this.constants = constants;
-      this.manga = manga || (manifest?.title ? { ...manifest.title } : null);
+      this.manga = manga || (manifest?.title ? { ...manifest.title, cover: { default: manifest.title.cover, md: manifest.title.cover }, type: { label: manifest.title.type } } : null);
       this.chapters = chapters;
       // Какие главы есть на диске (для офлайн-переходов и пометки в списке)
       this.downloadedIds = new Set(Object.keys(manifest?.chapters || {}));
@@ -368,6 +369,16 @@ class Reader {
         <button class="btn btn--icon btn--ghost" data-action="back" title="Назад (Esc)">${icon('arrowLeft')}</button>
         <div class="reader__title" id="rtitle"></div>
         <select class="select" id="rselect" title="Выбрать главу"></select>
+        <div class="drop" id="rdl-wrap">
+          <button class="btn btn--icon btn--ghost" data-action="dl-menu" id="rdl-btn" title="Скачать для чтения без интернета">${icon('download')}</button>
+          <div class="menu" id="rdl-menu">
+            <div class="menu__hint">Скачать для офлайн-чтения</div>
+            <button class="menu__item" data-action="dl-chapters" data-count="1">${icon('download', 'icon--sm')} Эта глава</button>
+            <button class="menu__item" data-action="dl-chapters" data-count="5">${icon('download', 'icon--sm')} Эта и ещё 4 главы</button>
+            <button class="menu__item" data-action="dl-chapters" data-count="10">${icon('download', 'icon--sm')} Эта и ещё 9 глав</button>
+            <a class="menu__item" href="#/downloads">${icon('book', 'icon--sm')} Скачанные</a>
+          </div>
+        </div>
         <button class="btn btn--icon btn--ghost" data-action="settings" title="Настройки чтения">${icon('settings')}</button>
         <button class="btn btn--icon btn--ghost" data-action="site" title="Открыть на сайте">${icon('external')}</button>
         <button class="btn btn--icon btn--ghost" data-action="fullscreen" title="Во весь экран (F)">${icon('maximize')}</button>
@@ -413,8 +424,29 @@ class Reader {
     const next = this.neighbor(1);
     this.root.querySelector('[data-action="prev"]').disabled = !prev;
     this.root.querySelector('[data-action="next"]').disabled = !next;
+    const dlBtn = this.root.querySelector('#rdl-btn');
+    if (dlBtn) {
+      dlBtn.classList.toggle('is-active', !!this.isLocal);
+      dlBtn.title = this.isLocal ? 'Глава скачана — доступна без интернета' : 'Скачать для чтения без интернета';
+    }
     this.renderSettings();
     this.updatePageInfo();
+  }
+
+  /** Скачать текущую главу и N-1 следующих (ещё не скачанных). */
+  async downloadChapters(n) {
+    if (!this.manga || this.index < 0) return;
+    const list = [];
+    for (const c of this.chapters.slice(this.index)) {
+      if (list.length >= n) break;
+      if (!c.branches?.length) continue;
+      const same = this.ref.branchId != null ? c.branches.find((b) => String(b.branch_id) === String(this.ref.branchId)) : null;
+      const b = same || c.branches[0];
+      if (dl.isDownloaded(this.ref.slugUrl, b.id)) continue;
+      list.push({ ...c, branches: [b] });
+    }
+    this.root.querySelector('#rdl-menu')?.classList.remove('is-open');
+    await startDownload(this.manga, this.ref.slugUrl, this.site, this.chapters, list);
   }
 
   seg(key, options, current, label) {
@@ -801,13 +833,17 @@ class Reader {
     if (!this.chapter || !this.pages.length || this.index < 0) return;
     const c = this.chapters[this.index];
     const m = this.manga || {};
+    const prev = history.get(this.ref.slugUrl);
+    const cover = m.cover?.md || m.cover?.default || prev?.cover || '';
+    const type = (typeof m.type === 'object' ? m.type?.label : m.type) || prev?.type || '';
+    const rating = m.rating?.averageFormated || prev?.rating || '';
     history.update({
       slugUrl: this.ref.slugUrl,
       site: this.site,
-      title: m.rus_name || m.name || this.ref.slugUrl,
-      cover: m.cover?.md || m.cover?.default || '',
-      type: m.type?.label || '',
-      rating: m.rating?.averageFormated || '',
+      title: m.rus_name || m.name || prev?.title || this.ref.slugUrl,
+      cover,
+      type,
+      rating,
       chapterId: this.chapter.id,
       chapterIndex: this.index,
       chapterLabel: chapterLabel(c),
@@ -978,6 +1014,8 @@ class Reader {
     this.unbind = bindActions(this.el, {
       back: () => this.back(),
       retry: () => this.loadChapter(),
+      'dl-menu': () => this.root.querySelector('#rdl-menu')?.classList.toggle('is-open'),
+      'dl-chapters': (el) => this.downloadChapters(Number(el.dataset.count) || 1),
       'retry-page': (el) => {
         const pageEl = this.pageEls?.[Number(el.dataset.i)];
         if (!pageEl) return;
@@ -1011,6 +1049,18 @@ class Reader {
 
     this.el.addEventListener('click', (ev) => {
       if (!ev.target.closest('#rsettings, [data-action="settings"]')) this.root.querySelector('#rsettings').classList.add('hidden');
+      if (!ev.target.closest('#rdl-wrap')) this.root.querySelector('#rdl-menu')?.classList.remove('is-open');
+    });
+    // Когда глава доскачалась — подсвечиваем кнопку скачивания
+    this.cleanupDl = dl.subscribe(() => {
+      if (!this.alive || !this.chapter?.id) return;
+      const on = dl.isDownloaded(this.ref.slugUrl, this.chapter.id);
+      this.isLocal = this.isLocal || on;
+      const b = this.root.querySelector('#rdl-btn');
+      if (b) {
+        b.classList.toggle('is-active', on);
+        b.title = on ? 'Глава скачана — доступна без интернета' : 'Скачать для чтения без интернета';
+      }
     });
     this.scheduleHide();
   }
@@ -1040,6 +1090,7 @@ class Reader {
     this.cleanupGlobal?.();
     this.cleanupHover?.();
     this.cleanupSelect?.();
+    this.cleanupDl?.();
     this.unbind?.();
     document.body.classList.remove('reading');
     document.title = `${this.siteInfo.name}`;

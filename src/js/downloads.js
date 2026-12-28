@@ -1,6 +1,8 @@
 /* Менеджер скачиваний: состояние, события прогресса из Rust, плавающая панель. */
 
-import { downloadList, downloadFile, downloadCancel, onDownloadEvent, formatBytes } from './api.js';
+import { downloadList, downloadFile, downloadCancel, downloadStart, onDownloadEvent, formatBytes, getConstants, imageServer } from './api.js';
+import { settings } from './store.js';
+import { coverUrl } from './components.js';
 import { esc, icon, toast } from './ui.js';
 
 export const dl = {
@@ -68,6 +70,93 @@ export const dl = {
     }
   },
 };
+
+/** Список глав в компактном виде — хранится в manifest для офлайн-страницы тайтла. */
+export const trimChapters = (list) =>
+  list.map((c) => ({
+    id: c.id,
+    index: c.index,
+    item_number: c.item_number,
+    volume: c.volume,
+    number: c.number,
+    name: c.name,
+    bundle_id: c.bundle_id ?? null,
+    branches: (c.branches || []).map((b) => ({
+      id: b.id,
+      branch_id: b.branch_id ?? null,
+      teams: (b.teams || []).map((t) => ({ name: t.name })),
+      user: b.user?.username ? { username: b.user.username } : null,
+    })),
+  }));
+
+/** Первая (или указанная) ветка главы в виде спецификации для Rust-загрузчика. */
+export function chapterSpec(c, branch) {
+  const b = branch || c.branches?.[0];
+  if (!b) return null;
+  const team = (b.teams || []).map((t) => t.name).filter(Boolean).join(' · ') || b.user?.username || null;
+  return {
+    id: b.id,
+    volume: String(c.volume ?? '0'),
+    number: String(c.number ?? ''),
+    branch_id: b.branch_id == null ? null : String(b.branch_id),
+    name: c.name || null,
+    index: c.index,
+    team,
+  };
+}
+
+/**
+ * Запускает фоновое скачивание глав.
+ * m — тайтл (нужны id, rus_name, cover, type), list — главы с branches.
+ */
+export async function startDownload(m, slugUrl, site, allChapters, list) {
+  if (dl.active.has(slugUrl)) {
+    toast('Этот тайтл уже скачивается', 'error');
+    return false;
+  }
+  if (!list.length) {
+    toast('Все главы уже скачаны', 'info');
+    return false;
+  }
+  const constants = await getConstants(site).catch(() => null);
+  const serverUrl = imageServer(constants, settings.reader.quality === 'compressed' ? 'compress' : 'main');
+  const specs = list.map((c) => chapterSpec(c)).filter(Boolean);
+  try {
+    await downloadStart({
+      slug: slugUrl,
+      site,
+      title: {
+        id: m.id,
+        rus_name: m.rus_name || null,
+        eng_name: m.eng_name || null,
+        name: m.name || null,
+        cover: coverUrl(m, 'default', 'md', 'thumbnail') || null,
+        type: (typeof m.type === 'object' ? m.type?.label : m.type) || null,
+      },
+      chaptersList: trimChapters(allChapters),
+      chapters: specs,
+      serverUrl,
+    });
+    toast(`Скачивание начато: ${specs.length} ${plural(specs.length, 'глава', 'главы', 'глав')}`, 'success');
+    return true;
+  } catch (e) {
+    toast(typeof e === 'string' ? e : e.message || String(e), 'error');
+    return false;
+  }
+}
+
+function plural(n, one, few, many) {
+  const m10 = n % 10;
+  const m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return one;
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
+  return many;
+}
+
+/** Главы, которых ещё нет на диске. */
+export function notDownloaded(slugUrl, list) {
+  return list.filter((c) => c.branches?.length && !dl.isDownloaded(slugUrl, c.branches[0].id));
+}
 
 // ---------------------------------------------------------------------------
 // Плавающая панель активных закачек

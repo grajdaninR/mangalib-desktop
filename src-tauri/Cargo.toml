@@ -1,6 +1,6 @@
 [package]
 name = "mangalib-app"
-version = "1.1.0"
+version = "1.1.1"
 description = "MangaLib — настольный клиент для Windows"
 authors = ["MangaLib Desktop"]
 edition = "2021"
@@ -29,3 +29,4 @@ opt-level = 3
 lto = true
 codegen-units = 1
 strip = true
+

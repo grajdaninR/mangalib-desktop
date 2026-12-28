@@ -34,7 +34,7 @@ export function card(item, opts = {}) {
   const slugUrl = slugOf(item);
   const cover = opts.cover || coverUrl(item);
   const title = opts.title || item.rus_name || item.name || '';
-  const type = item.type?.label || item.type || '';
+  const type = (typeof item.type === 'object' ? item.type?.label : item.type) || '';
   let rating = item.rating?.averageFormated ?? item.rating ?? '';
   if (typeof rating === 'object') rating = '';
   const href = opts.href || mangaHref(slugUrl, item.site ?? item._site);

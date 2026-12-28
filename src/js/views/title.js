@@ -4,7 +4,7 @@ import { get, post, openExternal, getBookmark, setBookmark, removeBookmark, getF
 import { bindActions, emptyBox, errorBox, esc, icon, lazyImages, loading, toast } from '../ui.js';
 import { favorites, history, user, settings, site as siteState, siteById } from '../store.js';
 import { coverUrl, readHrefFor } from '../components.js';
-import { dl } from '../downloads.js';
+import { dl, startDownload, notDownloaded } from '../downloads.js';
 
 const FIELDS = [
   'background', 'eng_name', 'otherNames', 'summary', 'releaseDate', 'country', 'views',
@@ -146,75 +146,7 @@ const runCleanups = () => {
   }
 };
 
-/** Список глав в компактном виде — хранится в manifest для офлайн-страницы тайтла. */
-const trimChapters = (list) =>
-  list.map((c) => ({
-    id: c.id,
-    index: c.index,
-    item_number: c.item_number,
-    volume: c.volume,
-    number: c.number,
-    name: c.name,
-    bundle_id: c.bundle_id ?? null,
-    branches: (c.branches || []).map((b) => ({
-      id: b.id,
-      branch_id: b.branch_id ?? null,
-      teams: (b.teams || []).map((t) => ({ name: t.name })),
-      user: b.user?.username ? { username: b.user.username } : null,
-    })),
-  }));
-
-/** Главы, которых ещё нет на диске. */
-function notDownloaded(slugUrl, list) {
-  return list.filter((c) => c.branches?.length && !dl.isDownloaded(slugUrl, primaryBranchId(c)));
-}
 const primaryBranchId = (c) => c.branches?.[0]?.id;
-
-async function startDownload(m, slugUrl, site, allChapters, list) {
-  if (dl.active.has(slugUrl)) {
-    toast('Этот тайтл уже скачивается', 'error');
-    return;
-  }
-  if (!list.length) {
-    toast('Все главы уже скачаны', 'info');
-    return;
-  }
-  const constants = await getConstants(site).catch(() => null);
-  const serverUrl = imageServer(constants, settings.reader.quality === 'compressed' ? 'compress' : 'main');
-  const specs = list.map((c) => {
-    const b = c.branches[0];
-    return {
-      id: b.id,
-      volume: String(c.volume ?? '0'),
-      number: String(c.number ?? ''),
-      branch_id: b.branch_id == null ? null : String(b.branch_id),
-      name: c.name || null,
-      index: c.index,
-      team: branchTeam(b) || null,
-    };
-  });
-  try {
-    await downloadStart({
-      slug: slugUrl,
-      site,
-      title: {
-        id: m.id,
-        rus_name: m.rus_name || null,
-        eng_name: m.eng_name || null,
-        name: m.name || null,
-        cover: coverUrl(m, 'default', 'md', 'thumbnail') || null,
-        type: m.type?.label || null,
-        rating: m.rating?.averageFormated || null,
-      },
-      chaptersList: trimChapters(allChapters),
-      chapters: specs,
-      serverUrl,
-    });
-    toast(`Скачивание начато: ${specs.length} ${plural(specs.length, 'глава', 'главы', 'глав')}`, 'success');
-  } catch (e) {
-    toast(typeof e === 'string' ? e : e.message || String(e), 'error');
-  }
-}
 
 /** Ссылка на сайт сети для тайтла. */
 export const siteUrl = (m, slugUrl, site) => {
@@ -342,7 +274,7 @@ function render(root, m, chapters, bm, folders, site, offline = false) {
           <h2>${icon('list')} Главы <small class="faint">${chapters.length}</small></h2>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             ${!offline ? `<div class="drop" id="dl-wrap">
-              <button class="btn btn--sm ${downloaded.size ? 'is-active' : ''}" data-action="dl-menu">${icon('download', 'icon--sm')} Скачать ${downloaded.size ? `<span class="faint">${downloaded.size}</span>` : ''} ${icon('chevronDown', 'icon--sm')}</button>
+              <button class="btn btn--sm ${downloaded.size ? 'is-active' : 'btn--primary'}" data-action="dl-menu">${icon('download', 'icon--sm')} Скачать главы ${downloaded.size ? `<span class="faint">${downloaded.size}</span>` : ''} ${icon('chevronDown', 'icon--sm')}</button>
               <div class="menu" id="dl-menu">
                 <button class="menu__item" data-action="dl-select">${icon('list', 'icon--sm')} Выбрать главы…</button>
                 <button class="menu__item" data-action="dl-new" ${pending.length ? '' : 'disabled'}>${icon('download', 'icon--sm')} Нескачанные <span class="faint" style="margin-left:auto">${pending.length}</span></button>
