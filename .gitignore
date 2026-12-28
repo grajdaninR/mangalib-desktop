@@ -1,0 +1,19 @@
+# Сборка
+MangaLib.exe
+MangaLib.old.exe
+*.pdb
+dist/*.zip
+dist/*.exe
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# IDE и ОС
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Секреты (не должны попасть в репозиторий)
+tokens.json
+app.log
