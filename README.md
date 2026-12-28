@@ -10,11 +10,19 @@ Node.js, .NET SDK и прочих зависимостей (нужен толь�
 
 ## Установка
 
-Скачайте установщик со страницы [Releases](https://github.com/grajdaninR/mangalib-desktop/releases):
-`MangaLib_1.0.0_x64-setup.exe` — ставится без прав администратора, создаёт ярлыки в «Пуске» и на рабочем столе.
-Там же есть `MangaLib.exe` — портативная версия без установки, и zip со всем вместе.
+Готовые сборки — на странице [Releases](https://github.com/grajdaninR/mangalib-desktop/releases).
 
+### Windows 10/11
+
+`MangaLib_1.0.0_x64-setup.exe` — установщик: ставится без прав администратора, создаёт ярлыки в «Пуске» и на рабочем столе.
+Там же есть `MangaLib.exe` — портативная версия без установки, и zip со всем вместе.
 Windows SmartScreen покажет предупреждение (приложение без цифровой подписи): «Подробнее» → «Выполнить в любом случае».
+
+### macOS 11+ (Apple Silicon и Intel)
+
+`MangaLib_1.0.0_universal.dmg` — откройте образ и перетащите MangaLib в «Программы».
+Приложение не подписано сертификатом Apple, поэтому при первом запуске macOS попросит подтверждение:
+правый клик по MangaLib в «Программах» → «Открыть» → ещё раз «Открыть». Достаточно один раз.
 
 Подробная инструкция — в файле `dist/Установка.txt`.
 
@@ -77,6 +85,8 @@ Windows SmartScreen покажет предупреждение (приложе�
 
 ## Сборка из исходников
 
+### Windows
+
 Нужен [Rust](https://rustup.rs/) (стабильный канал, цель `x86_64-pc-windows-msvc`) и
 Visual Studio Build Tools с компонентом «Desktop development with C++».
 
@@ -86,6 +96,20 @@ Visual Studio Build Tools с компонентом «Desktop development with C
 
 Скрипт собирает `MangaLib.exe` и копирует его в корень проекта. Промежуточные файлы сборки
 складываются в `%LOCALAPPDATA%\MangaLibDesktop\build`, чтобы не синхронизировать их в OneDrive.
+
+### macOS
+
+Нужны Xcode Command Line Tools (`xcode-select --install`) и [Rust](https://rustup.rs/).
+Установщик (`cargo install tauri-cli --version "^2.0" --locked`) и:
+
+```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+cargo tauri build --target universal-apple-darwin --bundles dmg
+```
+
+Готовый `MangaLib.app` и `.dmg` появятся в `src-tauri/target/universal-apple-darwin/release/bundle/`.
+То же самое делает GitHub Actions (`.github/workflows/release-macos.yml`) — сборка для macOS
+идёт на серверах GitHub, локально Mac не нужен.
 
 ### Структура проекта
 
@@ -108,6 +132,7 @@ mangalib-app/
    ├─ tauri.conf.json
    ├─ capabilities/
    └─ icons/
+.github/workflows/      # сборка macOS на серверах GitHub
 ```
 
 ## Известные ограничения

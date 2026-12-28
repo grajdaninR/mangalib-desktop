@@ -2,10 +2,13 @@
 MangaLib.exe
 MangaLib.old.exe
 *.pdb
-dist/*.zip
-dist/*.exe
 src-tauri/target/
 src-tauri/gen/schemas/
+
+# В dist храним только инструкцию и скрипт ярлыка; сборки живут в Releases
+dist/*
+!dist/Установка.txt
+!dist/Создать ярлык на рабочем столе.cmd
 
 # IDE и ОС
 .vscode/

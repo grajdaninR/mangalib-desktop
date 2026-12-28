@@ -436,7 +436,7 @@ async function boot() {
     const warn = document.createElement('div');
     warn.className = 'signin-banner';
     warn.style.margin = '16px 24px';
-    warn.innerHTML = `${icon('alert')}<div class="signin-banner__text"><b>Интерфейс запущен в браузере</b><span>Запросы к API и вход работают только внутри приложения MangaLib.exe.</span></div>`;
+    warn.innerHTML = `${icon('alert')}<div class="signin-banner__text"><b>Интерфейс запущен в браузере</b><span>Запросы к API и вход работают только внутри приложения MangaLib.</span></div>`;
     document.body.insertBefore(warn, view);
   }
   window.addEventListener('hashchange', navigate);

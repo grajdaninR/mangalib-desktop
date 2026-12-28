@@ -637,12 +637,30 @@ fn open_external(url: String) -> Result<(), String> {
     if !matches!(u.scheme(), "http" | "https") {
         return Err("Недопустимая ссылка".into());
     }
-    std::process::Command::new("rundll32")
-        .arg("url.dll,FileProtocolHandler")
-        .arg(u.to_string())
-        .spawn()
-        .map_err(|e| format!("Не удалось открыть ссылку: {e}"))?;
-    Ok(())
+    open_in_system(&u.to_string())
+}
+
+/// Платформенно-зависимый запуск ссылки системным обработчиком.
+fn open_in_system(url: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler").arg(url);
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(url);
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(url);
+        c
+    };
+    cmd.spawn().map(|_| ()).map_err(|e| format!("Не удалось открыть ссылку: {e}"))
 }
 
 // ---------------------------------------------------------------------------
